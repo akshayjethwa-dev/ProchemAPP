@@ -8,8 +8,8 @@ import {
 import { WebView } from 'react-native-webview';
 import {
   Text, Card, Button, useTheme, Surface, Avatar, Chip,
-  Portal, Modal, TextInput, Switch
-} from 'react-native-paper';
+  Portal, Modal, TextInput
+} from 'react-native-paper'; // Removed Switch
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
@@ -23,7 +23,7 @@ import { db } from '../config/firebase';
 import { useAppStore } from '../store/appStore';
 import { Product } from '../types';
 import { JuspayApiError } from '../services/payment';
-import { createMandateSubscriptionSession } from '../services/mandates';
+// import { createMandateSubscriptionSession } from '../services/mandates'; // Removed
 
 const { width } = Dimensions.get('window');
 const WHATSAPP_NUMBER = '917984856652';
@@ -33,7 +33,7 @@ const PLANS = {
     key: 'standard',
     title: 'premium growth Plan',
     amount: '4999',
-    amountRaw: 4999, // ✅ was 1 — now matches the ₹4,999 plan price (no GST)
+    amountRaw: 4999,
     duration: '1 Month',
     description: 'Perfect for businesses looking to scale their sourcing and sales.',
     highlights: [
@@ -47,7 +47,7 @@ const PLANS = {
     key: 'growth',
     title: '1-Year Growth Plan',
     amount: '49,999',
-    amountRaw: 49999, // ✅ already correct
+    amountRaw: 49999,
     duration: '1 Years',
     description: 'Lock in the best rates and secure your platform growth long-term.',
     highlights: [
@@ -370,7 +370,6 @@ function UpgradePaymentModal({
   const [paymentUrl, setPaymentUrl] = useState<string | null>(null);
   const [juspayOrderId, setJuspayOrderId] = useState<string | null>(null);
   const paymentPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const [autoPayEnabled, setAutoPayEnabled] = useState(true);
 
   useEffect(() => {
     return () => {
@@ -405,40 +404,20 @@ function UpgradePaymentModal({
         phone: safePhone,
       };
 
-      // ✅ GST is NOT added — plan amounts are GST-inclusive.
-      const totalAmount = Number(plan.amountRaw); // 4999 or 49999
+      const totalAmount = Number(plan.amountRaw);
 
-      let paymentUrlFromServer: string | null = null;
-      let orderIdFromServer: string | null = null;
+      // ✅ ONLY ONE-TIME PAYMENT IS USED NOW
+      const functions = getFunctions(getApp(), 'asia-south1');
+      const createJuspaySession = httpsCallable(functions, 'createJuspaySession');
+      const response: any = await createJuspaySession({
+        amount: totalAmount,
+        type: 'subscription',
+        referenceId: plan.key,
+        customerDetails,
+      });
 
-      if (autoPayEnabled) {
-        // AUTO-PAY via MONTHLY mandate
-        const result = await createMandateSubscriptionSession({
-          planKey: plan.key,
-          customerDetails,
-          mandate: {
-            maxAmount: totalAmount,
-            frequency: 'MONTHLY',
-            ruleValue: 1,
-            amountRule: 'FIXED',
-            revokableByCustomer: true,
-          },
-        });
-        paymentUrlFromServer = result.payment_url;
-        orderIdFromServer = result.order_id;
-      } else {
-        // One-time payment
-        const functions = getFunctions(getApp(), 'asia-south1');
-        const createJuspaySession = httpsCallable(functions, 'createJuspaySession');
-        const response: any = await createJuspaySession({
-          amount: totalAmount,
-          type: 'subscription',
-          referenceId: plan.key,
-          customerDetails,
-        });
-        paymentUrlFromServer = response.data?.payment_url;
-        orderIdFromServer = response.data?.order_id;
-      }
+      const paymentUrlFromServer = response.data?.payment_url;
+      const orderIdFromServer = response.data?.order_id;
 
       if (!paymentUrlFromServer || !orderIdFromServer) {
         throw new Error("Could not retrieve Juspay payment session.");
@@ -514,7 +493,7 @@ function UpgradePaymentModal({
           return;
         }
         if (error.userAction === 'contact_support') {
-          Alert.alert('Auto-Pay Unavailable', error.message);
+          Alert.alert('Payment Unavailable', error.message);
           return;
         }
         Alert.alert('Error', error.message);
@@ -534,9 +513,7 @@ function UpgradePaymentModal({
     });
     Alert.alert(
       'Payment Successful!',
-      autoPayEnabled
-        ? 'Welcome to the Premium Hub. Auto-renewal is now active — your plan will renew monthly.'
-        : 'Welcome to the Premium Hub. Your features are now unlocked!'
+      'Welcome to the Premium Hub. Your features are now unlocked!'
     );
     setIsProcessing(false);
     onClose();
@@ -610,30 +587,6 @@ function UpgradePaymentModal({
               ))}
             </View>
 
-            <View style={upgradeStyles.autoPayBox}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-                <View style={{ flex: 1, marginRight: 12 }}>
-                  <Text style={upgradeStyles.autoPayTitle}>Enable Auto-Renewal</Text>
-                  <Text style={upgradeStyles.autoPayDesc}>
-                    Your plan will renew automatically every month. You can pause or cancel anytime from your bank's UPI app or the Prochem app.
-                  </Text>
-                </View>
-                <Switch
-                  value={autoPayEnabled}
-                  onValueChange={setAutoPayEnabled}
-                  color="#004AAD"
-                />
-              </View>
-              {autoPayEnabled && (
-                <View style={upgradeStyles.autoPayBadge}>
-                  <MaterialCommunityIcons name="autorenew" size={14} color="#16A34A" />
-                  <Text style={upgradeStyles.autoPayBadgeText}>
-                    Monthly renewal • Cancel anytime
-                  </Text>
-                </View>
-              )}
-            </View>
-
             <View style={upgradeStyles.noteBox}>
               <MaterialCommunityIcons name="information-outline" size={18} color="#004AAD" style={{ marginTop: 2 }} />
               <Text style={upgradeStyles.noteText}>
@@ -644,12 +597,10 @@ function UpgradePaymentModal({
 
             <View style={upgradeStyles.stepBox}>
               <Text style={upgradeStyles.stepLabel}>
-                {autoPayEnabled ? 'AUTO-RENEWAL' : 'ONE-TIME PAYMENT'}
+                ONE-TIME PAYMENT
               </Text>
               <Text style={upgradeStyles.stepDescription}>
-                {autoPayEnabled
-                  ? 'Set up a monthly auto-debit mandate. Your Premium features unlock instantly and renew automatically each month.'
-                  : 'Pay securely online. Your Premium features will unlock instantly upon successful payment.'}
+                Pay securely online. Your Premium features will unlock instantly upon successful payment.
               </Text>
               <TouchableOpacity
                 style={[upgradeStyles.payButton, isProcessing && { backgroundColor: '#64748B' }]}
@@ -663,7 +614,7 @@ function UpgradePaymentModal({
                   <>
                     <MaterialCommunityIcons name="shield-lock" size={18} color="white" style={{ marginRight: 8 }} />
                     <Text style={upgradeStyles.payButtonText}>
-                      {autoPayEnabled ? `Set Up Auto-Pay ₹${plan.amount}` : `Pay ₹${plan.amount} Securely`}
+                      Pay ₹{plan.amount} Securely
                     </Text>
                   </>
                 )}
@@ -980,7 +931,7 @@ function SalesPitchUI() {
 }
 
 // ==========================================
-// STYLES (unchanged)
+// STYLES
 // ==========================================
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#F8FAFC' },
@@ -1057,9 +1008,4 @@ const upgradeStyles = StyleSheet.create({
   radioInner: { width: 11, height: 11, borderRadius: 6, backgroundColor: '#004AAD' },
   paymentModal: { flex: 1, paddingTop: 35, backgroundColor: 'white' },
   paymentHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, paddingBottom: 8 },
-  autoPayBox: { backgroundColor: '#F0FDF4', borderRadius: 12, padding: 14, marginBottom: 14, borderWidth: 1, borderColor: '#86EFAC' },
-  autoPayTitle: { fontSize: 15, fontWeight: '700', color: '#166534', marginBottom: 4 },
-  autoPayDesc: { fontSize: 12, color: '#4B5563', lineHeight: 16 },
-  autoPayBadge: { flexDirection: 'row', alignItems: 'center', marginTop: 10, backgroundColor: 'white', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 8, alignSelf: 'flex-start' },
-  autoPayBadgeText: { fontSize: 11, color: '#16A34A', fontWeight: '600', marginLeft: 4 },
 });

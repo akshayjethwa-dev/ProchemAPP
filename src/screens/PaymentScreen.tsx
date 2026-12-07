@@ -20,10 +20,9 @@ import {
   Checkbox,
   IconButton,
   Surface,
-  Switch,
   Text,
   useTheme,
-} from 'react-native-paper';
+} from 'react-native-paper'; // Removed Switch
 import { getApp } from 'firebase/app';
 import { getFunctions, httpsCallable } from 'firebase/functions';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -31,7 +30,6 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { PlanDetails, SubscriptionTier } from '../types';
 import { SUBSCRIPTION_PLANS } from '../config/plans';
 import { useAppStore } from '../store/appStore';
-import { createMandateSubscriptionSession } from '../services/mandates';
 import { JuspayApiError } from '../services/payment';
 
 type NavigationProp = NativeStackNavigationProp<any>;
@@ -47,8 +45,6 @@ export default function PaymentScreen() {
     plan: paramPlan,
     userId: paramUserId,
     user: paramUser,
-    autoPayEnabled: paramAutoPayEnabled,
-    mandateConfig: paramMandateConfig,
     formData: routeFormData,
   } = route.params || {};
 
@@ -56,14 +52,9 @@ export default function PaymentScreen() {
     paramPlan || routeFormData?.selectedPlan || SUBSCRIPTION_PLANS.basic;
   const effectiveUserId = paramUserId || paramUser?.uid || currentUser?.uid;
 
-  // ─── Auto-pay flag can arrive in one of 4 places depending on the flow ───
-  const initialAutoPay =
-    paramAutoPayEnabled ??
-    routeFormData?.autoPayEnabled ??
-    (!!paramMandateConfig || !!routeFormData?.mandateConfig) ??
-    true;
+  // ✅ AUTO-PAY IS FORCED TO FALSE & HIDDEN
+  const autoPayEnabled = false;
 
-  const [autoPayEnabled, setAutoPayEnabled] = useState<boolean>(initialAutoPay);
   const [loading, setLoading] = useState(false);
   const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [paymentUrl, setPaymentUrl] = useState<string | null>(null);
@@ -76,15 +67,9 @@ export default function PaymentScreen() {
     []
   );
 
-  // ✅ Prices in SUBSCRIPTION_PLANS are GST-inclusive.
-  //    Basic = ₹1,999/month, Premium Growth = ₹4,999/month.
-  //    NO GST is added on top.
   const basePrice = plan.price;
   const totalAmount = basePrice;
 
-  // ─────────────────────────────────────────────────────────────
-  // Finish flow — called after verified CHARGED status
-  // ─────────────────────────────────────────────────────────────
   const finishVerifiedPayment = (
     orderId: string,
     tier: SubscriptionTier,
@@ -118,9 +103,6 @@ export default function PaymentScreen() {
     });
   };
 
-  // ─────────────────────────────────────────────────────────────
-  // Main payment handler
-  // ─────────────────────────────────────────────────────────────
   const handleInitiateJuspay = async () => {
     if (!acceptedTerms) {
       const message =
@@ -165,52 +147,24 @@ export default function PaymentScreen() {
       let orderId: string | null = null;
       let checkoutUrl: string | null = null;
 
-      if (autoPayEnabled) {
-        // ─────────────────────────────────────────────────────
-        // AUTO-PAY: Create mandate-enabled subscription session
-        // ─────────────────────────────────────────────────────
-        console.log(
-          `[PaymentScreen] Creating mandate session: plan=${plan.id}, maxAmount=${totalAmount}`
-        );
+      // ─────────────────────────────────────────────────────
+      // ONE-TIME: Regular subscription payment (Always used now)
+      // ─────────────────────────────────────────────────────
+      console.log(
+        `[PaymentScreen] Creating one-time session: plan=${plan.id}, amount=${totalAmount}`
+      );
 
-        const result = await createMandateSubscriptionSession({
-          planKey: plan.id, // 'basic' | 'premium_growth'
-          customerDetails,
-          mandate: {
-            // Plan price only — no GST added.
-            maxAmount: totalAmount,
-            frequency: 'MONTHLY',
-            // ⚡ REQUIRED for MONTHLY → day of month (1-31). 1 = 1st of every month.
-            ruleValue: 1,
-            amountRule: 'VARIABLE',
-            revokableByCustomer: true,
-            blockFunds: false, // default FALSE for recurring
-            // startDate / endDate are auto-computed on the server
-          },
-        });
+      const createSession = httpsCallable(functions, 'createJuspaySession');
+      const response: any = await createSession({
+        amount: totalAmount,
+        type: 'subscription',
+        referenceId: plan.id,
+        platform: Platform.OS === 'web' ? 'web' : 'mobile',
+        customerDetails,
+      });
 
-        orderId = result.order_id;
-        checkoutUrl = result.payment_url;
-      } else {
-        // ─────────────────────────────────────────────────────
-        // ONE-TIME: Regular subscription payment
-        // ─────────────────────────────────────────────────────
-        console.log(
-          `[PaymentScreen] Creating one-time session: plan=${plan.id}, amount=${totalAmount}`
-        );
-
-        const createSession = httpsCallable(functions, 'createJuspaySession');
-        const response: any = await createSession({
-          amount: totalAmount,
-          type: 'subscription',
-          referenceId: plan.id,
-          platform: Platform.OS === 'web' ? 'web' : 'mobile',
-          customerDetails,
-        });
-
-        orderId = response.data?.order_id;
-        checkoutUrl = response.data?.payment_url;
-      }
+      orderId = response.data?.order_id;
+      checkoutUrl = response.data?.payment_url;
 
       if (!orderId || !checkoutUrl) {
         throw new Error('Juspay did not return a valid checkout session.');
@@ -223,7 +177,7 @@ export default function PaymentScreen() {
       // Poll status until terminal
       // ─────────────────────────────────────────────────────
       let attempts = 0;
-      const wasAutoPay = autoPayEnabled;
+      const wasAutoPay = false; // Always false
 
       const pollStatus = async () => {
         attempts += 1;
@@ -384,7 +338,6 @@ export default function PaymentScreen() {
             <Text>₹{basePrice.toLocaleString('en-IN')}</Text>
           </View>
 
-          {/* ✅ No GST row — plan price is already GST-inclusive */}
           <View style={[styles.amountRow, styles.totalRow]}>
             <Text style={styles.totalLabel}>Total payable</Text>
             <Text style={styles.totalAmount}>
@@ -393,47 +346,7 @@ export default function PaymentScreen() {
           </View>
         </Surface>
 
-        {/* ✅ Auto-pay toggle — ON by default, user can still turn it off here */}
-        <Surface style={styles.autoPayBox} elevation={0}>
-          <View style={styles.autoPayHeader}>
-            <View style={styles.autoPayIconWrap}>
-              <MaterialCommunityIcons
-                name="autorenew"
-                size={20}
-                color="#16A34A"
-              />
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.autoPayTitle}>Auto-Renewal</Text>
-              <Text style={styles.autoPaySubtitle}>
-                {autoPayEnabled
-                  ? `Your plan renews automatically every month on the 1st. Max ₹${totalAmount.toLocaleString(
-                      'en-IN'
-                    )} per debit. Cancel anytime from your bank app or Prochem profile.`
-                  : 'One-time payment. You will need to pay again manually when the plan expires.'}
-              </Text>
-            </View>
-            <Switch
-              value={autoPayEnabled}
-              onValueChange={setAutoPayEnabled}
-              color="#004AAD"
-              disabled={loading}
-            />
-          </View>
-
-          {autoPayEnabled && (
-            <View style={styles.autoPayBadge}>
-              <MaterialCommunityIcons
-                name="check-circle"
-                size={14}
-                color="#16A34A"
-              />
-              <Text style={styles.autoPayBadgeText}>
-                Monthly mandate • 1st of every month • Cancel anytime
-              </Text>
-            </View>
-          )}
-        </Surface>
+        {/* ✅ AUTO-PAY TOGGLE UI HAS BEEN REMOVED ENTIRELY */}
 
         <Text variant="titleMedium" style={styles.sectionTitle}>
           Secure payment page
@@ -488,11 +401,6 @@ export default function PaymentScreen() {
           <Text style={styles.bottomAmount}>
             ₹{totalAmount.toLocaleString('en-IN')}
           </Text>
-          {autoPayEnabled && (
-            <Text style={styles.bottomAutoPayHint}>
-              + Monthly auto-renewal
-            </Text>
-          )}
         </View>
         <Button
           mode="contained"
@@ -501,11 +409,7 @@ export default function PaymentScreen() {
           disabled={loading || !acceptedTerms}
           icon="shield-lock"
         >
-          {loading
-            ? 'Verifying payment...'
-            : autoPayEnabled
-            ? 'Set Up Auto-Pay'
-            : 'Pay securely'}
+          {loading ? 'Verifying payment...' : 'Pay securely'}
         </Button>
       </Surface>
 
@@ -564,49 +468,6 @@ const styles = StyleSheet.create({
   totalLabel: { fontWeight: '700', color: '#0F172A' },
   totalAmount: { fontSize: 18, fontWeight: '800', color: '#004AAD' },
 
-  // Auto-pay box
-  autoPayBox: {
-    backgroundColor: '#F0FDF4',
-    borderRadius: 12,
-    padding: 16,
-    marginTop: 16,
-    borderWidth: 1,
-    borderColor: '#86EFAC',
-  },
-  autoPayHeader: { flexDirection: 'row', alignItems: 'center' },
-  autoPayIconWrap: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: '#DCFCE7',
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginRight: 12,
-  },
-  autoPayTitle: {
-    fontSize: 15,
-    fontWeight: '700',
-    color: '#166534',
-    marginBottom: 3,
-  },
-  autoPaySubtitle: { fontSize: 12, color: '#4B5563', lineHeight: 16 },
-  autoPayBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginTop: 12,
-    backgroundColor: 'white',
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 8,
-    alignSelf: 'flex-start',
-  },
-  autoPayBadgeText: {
-    fontSize: 11,
-    color: '#16A34A',
-    fontWeight: '600',
-    marginLeft: 6,
-  },
-
   // Methods
   sectionTitle: { marginTop: 24, marginBottom: 10, fontWeight: '700', color: '#0F172A' },
   paymentMethodsIntro: { marginBottom: 10, color: '#64748B', fontSize: 12 },
@@ -660,5 +521,4 @@ const styles = StyleSheet.create({
   },
   bottomLabel: { fontSize: 11, color: '#64748B' },
   bottomAmount: { marginTop: 2, fontSize: 17, fontWeight: '800', color: '#0F172A' },
-  bottomAutoPayHint: { fontSize: 10, color: '#16A34A', fontWeight: '600', marginTop: 2 },
 });
