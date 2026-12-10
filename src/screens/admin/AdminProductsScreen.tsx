@@ -4,6 +4,14 @@ import { Text, Card, ActivityIndicator, IconButton, Chip, Searchbar } from 'reac
 import { useNavigation } from '@react-navigation/native';
 import { getAllProductsForAdmin } from '../../services/adminService';
 
+// ✅ Safely convert ANY value (string, number, null, undefined, object) to a string.
+// This prevents ".toLowerCase is not a function" crashes when Firestore returns
+// numeric CAS numbers, prices, or missing fields.
+const toSafeString = (value: unknown): string => {
+  if (value === null || value === undefined) return '';
+  return String(value);
+};
+
 // Helper to safely parse Firebase Timestamps, strings, or numbers
 const parseDate = (dateVal: any): Date | null => {
   if (!dateVal) return null;
@@ -48,7 +56,7 @@ export default function AdminProductsScreen() {
     setLoading(true);
     try {
       const data = await getAllProductsForAdmin();
-      
+
       // ✅ SORTING: Descending order (Newest first) using the robust parser
       data.sort((a, b) => {
         const parsedA = parseDate(a.createdAt);
@@ -57,7 +65,7 @@ export default function AdminProductsScreen() {
         const dateB = parsedB ? parsedB.getTime() : 0;
         return dateB - dateA; // Highest number (newest) comes first
       });
-      
+
       setProducts(data);
     } catch (error) {
       console.error(error);
@@ -66,33 +74,49 @@ export default function AdminProductsScreen() {
     }
   };
 
-  // Extract unique categories from products for dynamic filtering
+  // Extract unique categories from products for dynamic filtering.
+  // ✅ Normalized to strings so numeric categories don't produce duplicate chips.
   const categories = useMemo(() => {
-    const cats = new Set(products.map(p => p.category).filter(Boolean));
+    const cats = new Set(
+      products
+        .map(p => toSafeString(p.category))
+        .filter(c => c.length > 0)
+    );
     return ['ALL', ...Array.from(cats)];
   }, [products]);
 
   // Apply Search and Filters
   const filteredProducts = useMemo(() => {
+    const q = debouncedSearch.toLowerCase().trim();
+
     return products.filter(p => {
       // 1. Status Filter
       const isActive = p.active !== false; // Default true if undefined
       if (selectedStatus === 'ACTIVE' && !isActive) return false;
       if (selectedStatus === 'INACTIVE' && isActive) return false;
 
-      // 2. Category Filter
-      if (selectedCategory !== 'ALL' && p.category !== selectedCategory) return false;
+      // 2. Category Filter (compare as strings to handle numeric categories)
+      if (selectedCategory !== 'ALL' && toSafeString(p.category) !== selectedCategory) {
+        return false;
+      }
 
-      // 3. Search Filter (Multi-field)
-      if (debouncedSearch) {
-        const q = debouncedSearch.toLowerCase();
-        const matchesName = (p.name || '').toLowerCase().includes(q);
-        const matchesCas = (p.casNumber || '').toLowerCase().includes(q);
-        const matchesSeller = (p.sellerName || '').toLowerCase().includes(q);
-        const matchesCompany = (p.sellerCompanyName || '').toLowerCase().includes(q);
-        const matchesId = (p.id || '').toLowerCase().includes(q);
+      // 3. Search Filter (Multi-field) — ✅ all fields go through toSafeString()
+      if (q) {
+        const matchesName = toSafeString(p.name).toLowerCase().includes(q);
+        const matchesCas = toSafeString(p.casNumber).toLowerCase().includes(q);
+        const matchesFormula = toSafeString(p.formula).toLowerCase().includes(q);
+        const matchesSeller = toSafeString(p.sellerName).toLowerCase().includes(q);
+        const matchesCompany = toSafeString(p.sellerCompanyName).toLowerCase().includes(q);
+        const matchesId = toSafeString(p.id).toLowerCase().includes(q);
 
-        if (!matchesName && !matchesCas && !matchesSeller && !matchesCompany && !matchesId) {
+        if (
+          !matchesName &&
+          !matchesCas &&
+          !matchesFormula &&
+          !matchesSeller &&
+          !matchesCompany &&
+          !matchesId
+        ) {
           return false;
         }
       }
@@ -124,25 +148,25 @@ export default function AdminProductsScreen() {
           inputStyle={{ minHeight: 0 }}
           elevation={1}
         />
-        
+
         <View style={{ height: 44 }}>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filterScroll}>
             {/* Status Filters */}
-            <Chip 
-              selected={selectedStatus === 'ALL'} 
-              onPress={() => setSelectedStatus('ALL')} 
+            <Chip
+              selected={selectedStatus === 'ALL'}
+              onPress={() => setSelectedStatus('ALL')}
               style={styles.filterChip}
               showSelectedOverlay
             >All</Chip>
-            <Chip 
-              selected={selectedStatus === 'ACTIVE'} 
-              onPress={() => setSelectedStatus('ACTIVE')} 
+            <Chip
+              selected={selectedStatus === 'ACTIVE'}
+              onPress={() => setSelectedStatus('ACTIVE')}
               style={styles.filterChip}
               showSelectedOverlay
             >Active</Chip>
-            <Chip 
-              selected={selectedStatus === 'INACTIVE'} 
-              onPress={() => setSelectedStatus('INACTIVE')} 
+            <Chip
+              selected={selectedStatus === 'INACTIVE'}
+              onPress={() => setSelectedStatus('INACTIVE')}
               style={styles.filterChip}
               showSelectedOverlay
             >Inactive</Chip>
@@ -151,10 +175,10 @@ export default function AdminProductsScreen() {
 
             {/* Category Filters */}
             {categories.map((cat, idx) => (
-              <Chip 
+              <Chip
                 key={idx}
-                selected={selectedCategory === cat} 
-                onPress={() => setSelectedCategory(cat)} 
+                selected={selectedCategory === cat}
+                onPress={() => setSelectedCategory(cat)}
                 style={styles.filterChip}
                 showSelectedOverlay
               >
@@ -164,14 +188,14 @@ export default function AdminProductsScreen() {
           </ScrollView>
         </View>
       </View>
-      
+
       {/* Product List */}
       {loading ? (
         <ActivityIndicator style={{ marginTop: 20 }} size="large" />
       ) : (
-        <FlatList 
+        <FlatList
           data={filteredProducts}
-          keyExtractor={i => i.id}
+          keyExtractor={(item, index) => toSafeString(item.id) || String(index)}
           contentContainerStyle={{ padding: 16 }}
           ListEmptyComponent={
             <Text style={{ padding: 20, textAlign: 'center', color: '#888' }}>
@@ -179,18 +203,22 @@ export default function AdminProductsScreen() {
             </Text>
           }
           renderItem={({ item }) => (
-            <Card 
-              style={styles.card} 
+            <Card
+              style={styles.card}
               onPress={() => navigation.navigate('ProductDetail', { product: item, isAdminView: true })}
             >
               <Card.Content>
                 <View style={styles.cardHeaderRow}>
                   <View style={{ flex: 1, paddingRight: 8 }}>
-                    <Text variant="titleMedium" style={{ fontWeight: 'bold' }}>{item.name}</Text>
-                    <Text variant="bodySmall" style={{ color: '#64748B' }}>CAS: {item.casNumber || 'N/A'}</Text>
+                    <Text variant="titleMedium" style={{ fontWeight: 'bold' }}>
+                      {toSafeString(item.name) || 'Untitled Product'}
+                    </Text>
+                    <Text variant="bodySmall" style={{ color: '#64748B' }}>
+                      CAS: {toSafeString(item.casNumber) || 'N/A'}
+                    </Text>
                   </View>
-                  <Chip 
-                    textStyle={{ fontSize: 10, fontWeight: 'bold' }} 
+                  <Chip
+                    textStyle={{ fontSize: 10, fontWeight: 'bold' }}
                     style={{ backgroundColor: item.active !== false ? '#E0F2F1' : '#FFEBEE', height: 28 }}
                   >
                     <Text style={{ color: item.active !== false ? '#00796B' : '#C62828' }}>
@@ -200,19 +228,32 @@ export default function AdminProductsScreen() {
                 </View>
 
                 <View style={styles.chipRow}>
-                  <Chip icon="shape-outline" compact style={styles.chip}>{item.category || 'N/A'}</Chip>
-                  <Chip icon="cash" compact style={styles.chip}>₹{item.pricePerUnit || item.price || 'N/A'}</Chip>
-                  <Chip icon="package-variant-closed" compact style={styles.chip}>{item.packagingType || 'N/A'}</Chip>
+                  <Chip icon="shape-outline" compact style={styles.chip}>
+                    {toSafeString(item.category) || 'N/A'}
+                  </Chip>
+                  <Chip icon="cash" compact style={styles.chip}>
+                    ₹{toSafeString(item.pricePerUnit || item.price) || 'N/A'}
+                  </Chip>
+                  <Chip icon="package-variant-closed" compact style={styles.chip}>
+                    {toSafeString(item.packagingType) || 'N/A'}
+                  </Chip>
                 </View>
 
                 <View style={styles.sellerBox}>
-                  <Text variant="labelSmall" style={{ color: '#64748B', marginBottom: 4 }}>OWNER / SELLER DETAILS</Text>
-                  <Text variant="bodySmall" style={{ fontWeight: 'bold' }}>{item.sellerCompanyName}</Text>
-                  
+                  <Text variant="labelSmall" style={{ color: '#64748B', marginBottom: 4 }}>
+                    OWNER / SELLER DETAILS
+                  </Text>
+                  <Text variant="bodySmall" style={{ fontWeight: 'bold' }}>
+                    {toSafeString(item.sellerCompanyName) || 'N/A'}
+                  </Text>
+
                   <View style={styles.footerRow}>
-                    <Text variant="bodySmall" style={{ color: '#64748B' }}>ID: {item.id?.substring(0,8)}...</Text>
-                    {/* ✅ Uses the new safe formatter */}
-                    <Text variant="bodySmall" style={{ color: '#64748B' }}>Added: {formatDate(item.createdAt)}</Text> 
+                    <Text variant="bodySmall" style={{ color: '#64748B' }}>
+                      ID: {toSafeString(item.id).substring(0, 8)}...
+                    </Text>
+                    <Text variant="bodySmall" style={{ color: '#64748B' }}>
+                      Added: {formatDate(item.createdAt)}
+                    </Text>
                   </View>
                 </View>
               </Card.Content>
@@ -226,14 +267,14 @@ export default function AdminProductsScreen() {
 
 const styles = StyleSheet.create({
   container: {
-    flex: 1, 
+    flex: 1,
     backgroundColor: '#F8FAFC'
   },
   header: {
-    padding: 16, 
-    backgroundColor: 'white', 
-    flexDirection: 'row', 
-    justifyContent: 'space-between', 
+    padding: 16,
+    backgroundColor: 'white',
+    flexDirection: 'row',
+    justifyContent: 'space-between',
     alignItems: 'center',
     elevation: 2,
     shadowColor: '#000',
@@ -269,32 +310,32 @@ const styles = StyleSheet.create({
     marginHorizontal: 4,
   },
   card: {
-    marginBottom: 12, 
+    marginBottom: 12,
     backgroundColor: 'white'
   },
   cardHeaderRow: {
-    flexDirection: 'row', 
-    justifyContent: 'space-between', 
-    alignItems: 'flex-start', 
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'flex-start',
     marginBottom: 8
   },
   chipRow: {
-    flexDirection: 'row', 
-    flexWrap: 'wrap', 
-    gap: 8, 
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
     marginBottom: 12
   },
   chip: {
     backgroundColor: '#F1F5F9',
   },
   sellerBox: {
-    backgroundColor: '#F1F5F9', 
-    padding: 10, 
+    backgroundColor: '#F1F5F9',
+    padding: 10,
     borderRadius: 8
   },
   footerRow: {
-    flexDirection: 'row', 
-    justifyContent: 'space-between', 
+    flexDirection: 'row',
+    justifyContent: 'space-between',
     marginTop: 6
   }
 });
